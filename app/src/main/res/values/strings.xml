@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Cho phép MiHD Voice nhận nút micro trên điều khiển Android TV và mở giao diện trợ lý giọng nói.</string>
+</resources>
