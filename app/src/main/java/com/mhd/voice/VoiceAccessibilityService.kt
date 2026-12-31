@@ -23,8 +23,10 @@ class VoiceAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         if (Build.VERSION.SDK_INT >= 31) {
-            fast = FastVoice(this).also { it.warmUp() }
+            fast = FastVoice(this)
             instance = this
+            // Read app names once in the background so the first command is not delayed.
+            Thread { MainActivity.launcherApps(applicationContext) }.start()
         }
         Log.i(TAG, "MiHD Voice key filter connected")
     }

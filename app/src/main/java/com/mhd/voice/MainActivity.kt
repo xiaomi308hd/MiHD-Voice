@@ -1390,7 +1390,7 @@ class MainActivity : Activity(), RecognitionListener {
                 showStatus("Không mở được MiHD TiVi")
                 handler.postDelayed({ finish() }, 1600)
             }
-        }, 30L)
+        }, 0L)
     }
 
     private fun openMixImageSection() {
