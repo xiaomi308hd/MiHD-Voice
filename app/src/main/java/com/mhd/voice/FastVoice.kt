@@ -36,6 +36,14 @@ class FastVoice(private val service: AccessibilityService) : RecognitionListener
     private var focus: AudioFocusRequest? = null
     private var busy = false
     private var startedAt = 0L
+    private var lastPartial = ""
+    private val usePartial = Runnable {
+        if (busy && lastPartial.isNotBlank()) {
+            Log.i(TAG, "Fast: final result slow, using partial: $lastPartial")
+            recognizer?.cancel()
+            deliver(arrayListOf(lastPartial))
+        }
+    }
     private val timeout = Runnable { fail("Không nhận được giọng nói") }
     private val hide = Runnable { removeLabel() }
 
@@ -46,6 +54,7 @@ class FastVoice(private val service: AccessibilityService) : RecognitionListener
     fun start() {
         if (busy) return
         busy = true
+        lastPartial = ""
         startedAt = SystemClock.elapsedRealtime()
         show("Đang lắng nghe...")
         try {
@@ -76,7 +85,16 @@ class FastVoice(private val service: AccessibilityService) : RecognitionListener
         if (busy && SystemClock.elapsedRealtime() - startedAt > 600) {
             Log.i(TAG, "Fast: release, stopListening")
             recognizer?.stopListening()
+            handler.postDelayed(usePartial, 700)
         }
+    }
+
+    /** Bind the recognizer and read app names before the first key press. */
+    fun warmUp() {
+        if (canRun() && recognizer == null) {
+            recognizer = create().also { it.setRecognitionListener(this) }
+        }
+        Thread { MainActivity.launcherApps(service.applicationContext) }.start()
     }
 
     private fun create(): SpeechRecognizer {
@@ -121,6 +139,7 @@ class FastVoice(private val service: AccessibilityService) : RecognitionListener
     private fun end() {
         busy = false
         handler.removeCallbacks(timeout)
+        handler.removeCallbacks(usePartial)
         focus?.let { audio.abandonAudioFocusRequest(it) }
         focus = null
     }
@@ -146,6 +165,10 @@ class FastVoice(private val service: AccessibilityService) : RecognitionListener
         val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
         Log.i(TAG, "Fast results: $list")
         if (list.isNullOrEmpty()) return fail("Chưa nghe rõ")
+        deliver(list)
+    }
+
+    private fun deliver(list: ArrayList<String>) {
         end()
         removeLabel()
         service.startActivity(Intent(service, MainActivity::class.java)
@@ -156,7 +179,11 @@ class FastVoice(private val service: AccessibilityService) : RecognitionListener
     override fun onPartialResults(partialResults: Bundle?) {
         if (!busy) return
         partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            ?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { show(it) }
+            ?.firstOrNull()?.takeIf { it.isNotBlank() }?.let {
+                Log.i(TAG, "Fast partial: $it")
+                lastPartial = it
+                show(it)
+            }
     }
 
     override fun onError(error: Int) {
@@ -168,7 +195,11 @@ class FastVoice(private val service: AccessibilityService) : RecognitionListener
     override fun onBeginningOfSpeech() {}
     override fun onRmsChanged(rmsdB: Float) {}
     override fun onBufferReceived(buffer: ByteArray?) {}
-    override fun onEndOfSpeech() {}
+    override fun onEndOfSpeech() {
+        Log.i(TAG, "Fast end of speech")
+        handler.removeCallbacks(usePartial)
+        handler.postDelayed(usePartial, 900)
+    }
     override fun onEvent(eventType: Int, params: Bundle?) {}
 
     companion object {

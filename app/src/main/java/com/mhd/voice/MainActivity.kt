@@ -1324,24 +1324,7 @@ class MainActivity : Activity(), RecognitionListener {
             return false
         }
 
-        val launchers = listOf(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER),
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        )
-        val candidates = mutableListOf<Pair<String, String>>()
-        for (queryIntent in launchers) {
-            try {
-                packageManager.queryIntentActivities(queryIntent, PackageManager.MATCH_ALL).forEach { info ->
-                    val label = normalize(info.loadLabel(packageManager).toString())
-                    if (label.isNotBlank() && info.activityInfo.packageName != packageName) {
-                        candidates.add(info.activityInfo.packageName to label)
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Unable to enumerate launcher apps", e)
-            }
-        }
-        val distinct = candidates.distinctBy { it.first }
+        val distinct = launcherApps(applicationContext)
         val match = distinct.firstOrNull { it.second == wanted }
             ?: if (allowFuzzy) {
                 distinct.firstOrNull { it.second.startsWith(wanted) && wanted.length >= 3 }
@@ -1407,7 +1390,7 @@ class MainActivity : Activity(), RecognitionListener {
                 showStatus("Không mở được MiHD TiVi")
                 handler.postDelayed({ finish() }, 1600)
             }
-        }, 320L)
+        }, 30L)
     }
 
     private fun openMixImageSection() {
@@ -1519,12 +1502,7 @@ class MainActivity : Activity(), RecognitionListener {
         else -> null
     }
 
-    private fun normalize(value: String): String {
-        val decomposed = java.text.Normalizer.normalize(value.lowercase(Locale.ROOT), java.text.Normalizer.Form.NFD)
-        return decomposed.replace(Regex("\\p{Mn}+"), "")
-            .replace('đ', 'd').replace(Regex("[^a-z0-9 ]"), " ")
-            .replace(Regex("\\s+"), " ").trim()
-    }
+    private fun normalize(value: String): String = normalizeLabel(value)
 
     private fun showListeningVisual() {
         if (::statusText.isInitialized) {
@@ -1680,6 +1658,41 @@ class MainActivity : Activity(), RecognitionListener {
 
     companion object {
         private const val REQUEST_AUDIO = 41
+        private var appCache: List<Pair<String, String>> = emptyList()
+        private var appCacheAt = 0L
+
+        fun normalizeLabel(value: String): String {
+            val decomposed = java.text.Normalizer.normalize(value.lowercase(Locale.ROOT), java.text.Normalizer.Form.NFD)
+            return decomposed.replace(Regex("\\p{Mn}+"), "")
+                .replace('đ', 'd').replace(Regex("[^a-z0-9 ]"), " ")
+                .replace(Regex("\\s+"), " ").trim()
+        }
+
+        /** Launcher apps with normalized labels; reading labels is slow on TV, so keep them. */
+        @Synchronized
+        fun launcherApps(context: android.content.Context): List<Pair<String, String>> {
+            val now = SystemClock.elapsedRealtime()
+            if (appCache.isNotEmpty() && now - appCacheAt < 120_000L) return appCache
+            val pm = context.packageManager
+            val found = mutableListOf<Pair<String, String>>()
+            for (category in listOf(Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER)) {
+                try {
+                    val query = Intent(Intent.ACTION_MAIN).addCategory(category)
+                    pm.queryIntentActivities(query, PackageManager.MATCH_ALL).forEach { info ->
+                        val label = normalizeLabel(info.loadLabel(pm).toString())
+                        if (label.isNotBlank() && info.activityInfo.packageName != context.packageName) {
+                            found.add(info.activityInfo.packageName to label)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to enumerate launcher apps", e)
+                }
+            }
+            appCache = found.distinctBy { it.first }
+            appCacheAt = now
+            return appCache
+        }
+
         private const val FIRST_READY_TIMEOUT_MS = 4500L
         private const val INFO_DISPLAY_MS = 60_000L
         private const val SPEAK_INFO_RESULTS = true
