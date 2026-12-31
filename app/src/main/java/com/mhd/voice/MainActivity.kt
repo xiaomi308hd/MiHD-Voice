@@ -365,6 +365,8 @@ class MainActivity : Activity(), RecognitionListener {
         VoiceAccessibilityService.micUpSeq >= VoiceAccessibilityService.micDownSeq
 
     private fun startListening(waitForRelease: Boolean = false) {
+        cancelEndpoint()
+        lastTranscript = ""
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)
             return
@@ -569,10 +571,47 @@ class MainActivity : Activity(), RecognitionListener {
             Log.i(TAG, "onPartialResults: $text")
             lastTranscript = text
             showStatus(text)
+            // Katniss waits about 4 s of silence before finishing. Once the words stop
+            // changing, finish the command ourselves (only when no key release is expected).
+            handler.removeCallbacks(endpoint)
+            val bareVerb = normalize(text) in setOf("mo", "tim", "xem", "bat", "mo kenh", "tim kiem", "mo ung dung")
+            if (!routed && (!waitForMicRelease || micReleased) && !bareVerb) {
+                handler.postDelayed(endpoint, 900)
+            }
         }
     }
 
+    private var endpointStopped = false
+
+    private val endpoint = Runnable {
+        if (!routed && finalTranscript == null) {
+            Log.i(TAG, "Words stable, stopListening")
+            endpointStopped = true
+            speechRecognizer?.stopListening()
+            handler.postDelayed(usePartial, 500)
+        }
+    }
+
+    private val usePartial = Runnable {
+        if (!routed && finalTranscript == null && lastTranscript.isNotBlank()) {
+            Log.i(TAG, "Using partial result: $lastTranscript")
+            speechRecognizer?.cancel()
+            finalTranscript = lastTranscript
+            waveView.animateWave(false)
+            playVoiceTone(ToneGenerator.TONE_PROP_ACK)
+            routeFinalTranscript()
+        }
+    }
+
+    private fun cancelEndpoint() {
+        endpointStopped = false
+        handler.removeCallbacks(endpoint)
+        handler.removeCallbacks(usePartial)
+    }
+
     override fun onResults(results: Bundle?) {
+        cancelEndpoint()
+        if (routed) return
         Log.i(TAG, "onResults received")
         val hypotheses = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
         Log.i(TAG, "Hypotheses: $hypotheses")
@@ -628,6 +667,14 @@ class MainActivity : Activity(), RecognitionListener {
     }
 
     override fun onError(error: Int) {
+        // An error right after our early stop must not lose the words already heard.
+        if (endpointStopped && !routed && lastTranscript.isNotBlank()) {
+            usePartial.run()
+            cancelEndpoint()
+            return
+        }
+        cancelEndpoint()
+        if (routed) return
         waitingForReady = false
         handler.removeCallbacks(readyTimeout)
         if (routed) return
@@ -1417,7 +1464,15 @@ class MainActivity : Activity(), RecognitionListener {
     private fun openYouTube(query: String) {
         val clean = query.replace(Regex("(?i)^(mở|mo)\\s+youtube\\s*"), "").trim()
         val searchUrl = Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(clean)}")
-        val packages = listOf("com.google.android.youtube.tv", "com.google.android.youtube")
+        // Cut the spoken reply and the microphone before handing over to the video app.
+        speaker?.stop()
+        cancelEndpoint()
+        try { speechRecognizer?.cancel() } catch (_: Exception) {}
+        // Search in TizenTube when installed (found by name), otherwise in YouTube.
+        val tizenTube = launcherApps(applicationContext)
+            .firstOrNull { it.first.contains("tizentube") || it.second.contains("tizen") }?.first
+        val packages = listOfNotNull(tizenTube, "com.google.android.youtube.tv", "com.google.android.youtube")
+        Log.i(TAG, "Content search: $clean -> ${packages.first()}")
         for (pkg in packages) {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, searchUrl).setPackage(pkg))
