@@ -104,13 +104,10 @@ class MainActivity : Activity(), RecognitionListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         overridePendingTransition(0, 0)
-        // Google TV: a plain start (assistant/launcher) listens without opening this UI.
-        val hypotheses = intent?.getStringArrayListExtra(FastVoice.EXTRA_HYPOTHESES)
-        if (hypotheses == null && intent?.action == Intent.ACTION_MAIN &&
-            VoiceAccessibilityService.instance?.startFast() == true) {
-            finish()
-            return
-        }
+        // Read app names in the background so the first command is not delayed.
+        val appContext = applicationContext
+        // Later, so it does not compete with opening the overlay.
+        Thread { Thread.sleep(2000); launcherApps(appContext) }.start()
         // Key-up of the remote mic arrives in-process (no extra startActivity).
         VoiceAccessibilityService.onMicReleased = releaseCallback
         // Some Android 9 TV firmwares draw a translucent activity white unless the window
@@ -128,10 +125,9 @@ class MainActivity : Activity(), RecognitionListener {
             gravity = Gravity.BOTTOM
         }
         buildOverlay()
-        if (hypotheses != null) {
-            runHypotheses(hypotheses)
-            return
-        }
+        // Create the tone generator now so the ready beep is not delayed.
+        try { voiceToneGenerator = voiceToneGenerator ?: ToneGenerator(AudioManager.STREAM_NOTIFICATION, 65) }
+        catch (_: Exception) {}
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             showStatus("Không tìm thấy dịch vụ nhận diện giọng nói")
             return
@@ -151,16 +147,6 @@ class MainActivity : Activity(), RecognitionListener {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         if (intent != null) setIntent(intent)
-        intent?.getStringArrayListExtra(FastVoice.EXTRA_HYPOTHESES)?.let {
-            handler.removeCallbacksAndMessages(null)
-            runHypotheses(it)
-            return
-        }
-        if (intent?.action == Intent.ACTION_MAIN &&
-            VoiceAccessibilityService.instance?.startFast() == true) {
-            finish()
-            return
-        }
         if (intent?.action == VoiceAccessibilityService.ACTION_MIC_RELEASED) {
             handleMicrophoneReleased()
             return
@@ -187,19 +173,6 @@ class MainActivity : Activity(), RecognitionListener {
             routed = false
             startListening(waitForRelease = false)
         }
-    }
-
-    /** Run text already recognized by FastVoice, choosing alternatives like onResults. */
-    private fun runHypotheses(list: List<String>) {
-        val phrase = list.firstOrNull {
-            appShortcutFor(normalize(it)) != null || matchVtvCabChannel(it) != null ||
-                infoTypeFor(normalize(it)) != null
-        } ?: list.firstOrNull() ?: return finish()
-        routed = true
-        finalTranscript = phrase
-        lastTranscript = phrase
-        showStatus(phrase)
-        handler.post { routeCommand(phrase) }
     }
 
     private fun buildOverlay() {
@@ -365,6 +338,7 @@ class MainActivity : Activity(), RecognitionListener {
         VoiceAccessibilityService.micUpSeq >= VoiceAccessibilityService.micDownSeq
 
     private fun startListening(waitForRelease: Boolean = false) {
+        pauseVideo()
         cancelEndpoint()
         lastTranscript = ""
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -576,12 +550,61 @@ class MainActivity : Activity(), RecognitionListener {
             handler.removeCallbacks(endpoint)
             val bareVerb = normalize(text) in setOf("mo", "tim", "xem", "bat", "mo kenh", "tim kiem", "mo ung dung")
             if (!routed && (!waitForMicRelease || micReleased) && !bareVerb) {
-                handler.postDelayed(endpoint, 900)
+                handler.postDelayed(endpoint, 700)
             }
         }
     }
 
     private var endpointStopped = false
+    private var videoPaused = false
+    private var openedSomething = false
+    private var focusRequest: android.media.AudioFocusRequest? = null
+
+    /** Pause whatever is playing so the microphone only hears the speaker. */
+    private fun pauseVideo() {
+        openedSomething = false
+        val audio = getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+        if (!videoPaused && audio.isMusicActive) {
+            videoPaused = true
+            mediaKey(audio, android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
+        }
+        if (focusRequest == null && android.os.Build.VERSION.SDK_INT >= 26) {
+            val request = android.media.AudioFocusRequest.Builder(
+                android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).build()
+            focusRequest = request
+            audio.requestAudioFocus(request)
+        }
+    }
+
+    private fun releaseAudio() {
+        val request = focusRequest ?: return
+        focusRequest = null
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            (getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager)
+                .abandonAudioFocusRequest(request)
+        }
+    }
+
+    private fun mediaKey(audio: android.media.AudioManager, code: Int) {
+        audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+        audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
+    }
+
+    override fun startActivity(intent: Intent?) {
+        openedSomething = true
+        super.startActivity(intent)
+    }
+
+    /** Resume the video when the session ends without opening anything else. */
+    override fun onStop() {
+        releaseAudio()
+        if (videoPaused && !openedSomething) {
+            mediaKey(getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager,
+                android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
+        }
+        videoPaused = false
+        super.onStop()
+    }
 
     private val endpoint = Runnable {
         if (!routed && finalTranscript == null) {
@@ -1465,6 +1488,7 @@ class MainActivity : Activity(), RecognitionListener {
         val clean = query.replace(Regex("(?i)^(mở|mo)\\s+youtube\\s*"), "").trim()
         val searchUrl = Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(clean)}")
         // Cut the spoken reply and the microphone before handing over to the video app.
+        releaseAudio()
         speaker?.stop()
         cancelEndpoint()
         try { speechRecognizer?.cancel() } catch (_: Exception) {}

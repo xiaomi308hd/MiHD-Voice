@@ -8,6 +8,12 @@ dependencies {
 }
 
 android {
+    buildTypes {
+        getByName("debug") {
+            isDebuggable = false
+        }
+    }
+
     namespace = "com.mhd.voice"
     compileSdk = 35
 

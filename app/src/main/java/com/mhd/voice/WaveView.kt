@@ -26,6 +26,7 @@ class WaveView(context: Context) : View(context) {
     private var darkFade: LinearGradient? = null
 
     private var phase = 0f
+    private var lastFrame = 0L
     private var active = true
     private var lastWidth = 0
     private var lastHeight = 0
@@ -49,7 +50,9 @@ class WaveView(context: Context) : View(context) {
         interpolator = LinearInterpolator()
         addUpdateListener {
             phase = it.animatedValue as Float
-            invalidate()
+            // The colour drift is very slow; 20 frames a second is enough.
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastFrame >= 50L) { lastFrame = now; invalidate() }
         }
     }
 

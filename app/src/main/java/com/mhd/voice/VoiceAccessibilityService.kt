@@ -17,17 +17,10 @@ import android.view.KeyEvent
  */
 class VoiceAccessibilityService : AccessibilityService() {
     private var micKeyDown = false
-    private var fast: FastVoice? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        if (Build.VERSION.SDK_INT >= 31) {
-            fast = FastVoice(this)
-            instance = this
-            // Read app names once in the background so the first command is not delayed.
-            Thread { MainActivity.launcherApps(applicationContext) }.start()
-        }
         Log.i(TAG, "MiHD Voice key filter connected")
     }
 
@@ -37,13 +30,6 @@ class VoiceAccessibilityService : AccessibilityService() {
             event.keyCode == KeyEvent.KEYCODE_ASSIST
 
         if (!isMicrophoneKey) return false
-
-        val quick = fast
-        if (quick != null && quick.canRun()) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) quick.start()
-            if (event.action == KeyEvent.ACTION_UP) quick.release()
-            return true
-        }
 
         when (event.action) {
             KeyEvent.ACTION_DOWN -> {
@@ -123,17 +109,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         return super.onUnbind(intent)
     }
 
-    /** Used when the key arrives through the system assistant instead of this filter. */
-    fun startFast(): Boolean {
-        val quick = fast?.takeIf { it.canRun() } ?: return false
-        quick.start()
-        return true
-    }
-
     override fun onDestroy() {
-        fast?.destroy()
-        fast = null
-        instance = null
         Log.w(TAG, "MiHD Voice key filter destroyed")
         super.onDestroy()
     }
@@ -145,7 +121,6 @@ class VoiceAccessibilityService : AccessibilityService() {
         const val EXTRA_REMOTE_MIC = "com.mhd.voice.EXTRA_REMOTE_MIC"
         const val ACTION_MIC_RELEASED = "com.mhd.voice.ACTION_MIC_RELEASED"
         @Volatile private var lastLaunchAt = 0L
-        @Volatile var instance: VoiceAccessibilityService? = null
 
         // Press/release counters let the voice host tell whether the key was already
         // released by the time its UI finished starting.
