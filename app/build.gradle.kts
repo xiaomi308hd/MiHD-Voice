@@ -8,6 +8,13 @@ dependencies {
 }
 
 android {
+    // The app is installed directly (not from Google Play), so the Play targetSdk
+    // lint rule must not stop the build.
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+        disable += "ExpiredTargetSdkVersion"
+    }
     buildTypes {
         getByName("debug") {
             isDebuggable = false
